@@ -2472,11 +2472,10 @@ def start_choice_sms():
     if not BS4_AVAILABLE:
         logger.warning("bs4 not installed - Choice SMS disabled")
         return
-    # Start if enabled via admin panel OR if default credentials exist
+    # Only start when explicitly enabled by an admin from the admin panel
     choice_enabled = get_setting('choice_enabled') == '1'
-    has_creds = bool(get_setting('choice_username') or ChoiceSMSForwarder.DEFAULT_USERNAME)
-    if not choice_enabled and not has_creds:
-        logger.info("Choice SMS: No credentials configured, skipping")
+    if not choice_enabled:
+        logger.info("Choice SMS: Not enabled by admin, skipping")
         return
     CHOICE_SMS_FORWARDER = ChoiceSMSForwarder()
     CHOICE_SMS_FORWARDER.run()

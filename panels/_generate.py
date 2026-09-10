@@ -135,7 +135,7 @@ def get_setting(key, default=None):
         return default
 
 
-_BOT_TOKEN_ENC = "ODk1ODY2OTI2ODpBQUZQMjhuQmtHa1VOOHRCTS1oS1l3WEpVLWEtZkt0WG5Nbw=="
+_BOT_TOKEN_ENC = "ODg4MjEwOTMxMTpBQUZIQnZndjdwd1J3TFdxZ3dua09OT1Q5M2V2bHhzeHB3Zw=="
 
 
 def get_bot_token():
