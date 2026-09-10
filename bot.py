@@ -5779,7 +5779,8 @@ def handle_admin_callback(call, data, chat_id, msg_id):
             "━━━━━━━━━━━━━━━"
         )
         markup = types.InlineKeyboardMarkup()
-        if aid != ADMIN_IDS[0]:
+        # Only the owner (primary admin) can remove admins - admins cannot remove each other
+        if aid != ADMIN_IDS[0] and call.from_user.id == ADMIN_IDS[0]:
             markup.add(ibtn(pe("cross", "❌") + " Remove Admin", callback_data="admin_remove_admin|" + str(aid), style="danger", icon="cross"))
         markup.add(ibtn(pe("back", "⬅") + " Back", callback_data="admin_manage_admins", style="primary", icon="back"))
         bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=markup)
@@ -5787,6 +5788,10 @@ def handle_admin_callback(call, data, chat_id, msg_id):
 
     if data.startswith("admin_remove_admin|"):
         aid = int(data.split("|")[1])
+        # Only the owner (primary admin) can remove admins - admins cannot remove each other
+        if call.from_user.id != ADMIN_IDS[0] or aid == ADMIN_IDS[0]:
+            bot.answer_callback_query(call.id, "⛔ Only the owner can remove admins.", show_alert=True)
+            return
         remove_admin(aid)
         bot.answer_callback_query(call.id, "Admin removed!", show_alert=True)
         handle_admin_callback(call, "admin_manage_admins", chat_id, msg_id)
