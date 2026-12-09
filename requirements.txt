@@ -1,0 +1,8 @@
+# Telegram bot framework
+pyTelegramBotAPI>=4.20.0
+
+# HTTP client (panel login, API polling, file downloads)
+requests>=2.31.0
+
+# WebSocket client for live socket panels
+websocket-client>=1.7.0
