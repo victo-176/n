@@ -1,15 +1,4 @@
 #!/usr/bin/env python3
-"""
-panelbot.py — Admin-only OTP forwarder with 4-format panel support.
-Depends on: all_formats.py (same directory).
-
-Env:
-  BOT_TOKEN     required
-  ADMIN_IDS     comma-separated (default 8740727706,7883288439)
-  PERSISTENT_DIR default ./data/
-  PREMIUM_EMOJI default 1
-"""
-
 import os
 import re
 import json
@@ -22,7 +11,6 @@ import logging
 import traceback
 from datetime import datetime, timedelta
 from collections import deque
-from urllib.parse import urlparse
 from typing import Optional, List, Dict, Any
 
 import requests
@@ -48,10 +36,6 @@ from all_formats import (
     wizard_start,
 )
 
-# ═══════════════════════════════════════════════════════════
-#  CONFIG
-# ═══════════════════════════════════════════════════════════
-
 BOT_TOKEN = "8800642380:AAGzANzFljp6guOcmJDiK5DYaoNMW0c54II"
 ADMIN_IDS = {8921746989}
 
@@ -59,8 +43,6 @@ PERSISTENT_DIR = os.getenv("PERSISTENT_DIR", "./data/")
 os.makedirs(PERSISTENT_DIR, exist_ok=True)
 DB_PATH = os.path.join(PERSISTENT_DIR, "panels.db")
 LOG_PATH = os.path.join(PERSISTENT_DIR, "panelbot.log")
-
-PREMIUM_EMOJI_OK = os.getenv("PREMIUM_EMOJI", "1") == "1"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -74,10 +56,6 @@ logger = logging.getLogger("panelbot")
 
 bot = telebot.TeleBot(BOT_TOKEN)
 
-# ═══════════════════════════════════════════════════════════
-#  GLOBAL LOCKS / STATE
-# ═══════════════════════════════════════════════════════════
-
 _db_lock = threading.RLock()
 _threads_lock = threading.RLock()
 _states_lock = threading.RLock()
@@ -89,9 +67,6 @@ _panel_logs: Dict[str, deque] = {}
 _states: Dict[int, Any] = {}
 _shutdown = threading.Event()
 
-# ═══════════════════════════════════════════════════════════
-#  DB
-# ═══════════════════════════════════════════════════════════
 
 def _conn():
     c = sqlite3.connect(DB_PATH, timeout=30)
@@ -211,10 +186,6 @@ def del_admin(uid: int):
     return n > 0
 
 
-# ═══════════════════════════════════════════════════════════
-#  GROUP CRUD
-# ═══════════════════════════════════════════════════════════
-
 def add_group(chat_id, title):
     with _db_lock:
         c = _conn()
@@ -305,10 +276,6 @@ def enabled_groups():
         c.close()
     return rows
 
-
-# ═══════════════════════════════════════════════════════════
-#  PANEL CRUD
-# ═══════════════════════════════════════════════════════════
 
 def save_panel(pid, name, fmt, config):
     with _db_lock:
@@ -443,10 +410,6 @@ def inc_panel_otp(pid):
         c.close()
 
 
-# ═══════════════════════════════════════════════════════════
-#  SEEN (dedup) + PRUNE
-# ═══════════════════════════════════════════════════════════
-
 def otp_seen(h):
     with _db_lock:
         c = _conn()
@@ -478,10 +441,6 @@ def prune_seen(days=7):
     if n:
         logger.info(f"pruned {n} seen hashes")
 
-
-# ═══════════════════════════════════════════════════════════
-#  PARSING: country / service / OTP / mask
-# ═══════════════════════════════════════════════════════════
 
 COUNTRY_CODES = {
     "1": ("USA/Canada","US"),"7": ("Russia","RU"),"20": ("Egypt","EG"),
@@ -662,12 +621,28 @@ def make_dedup_hash(number, otp, message) -> str:
     return hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()
 
 
+def normalize_timestamp(ts) -> str:
+    """Normalise any timestamp to 'YYYY-MM-DD HH:MM:SS'."""
+    if not ts:
+        return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    s = str(ts).strip()
+    # ISO 8601 with T and possibly Z / microseconds
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})", s)
+    if m:
+        return f"{m.group(1)}-{m.group(2)}-{m.group(3)} {m.group(4)}:{m.group(5)}:{m.group(6)}"
+    # DD/MM/YYYY HH:MM:SS or DD-MM-YYYY
+    m = re.match(r"^(\d{2})[/-](\d{2})[/-](\d{4})[ T](\d{2}):(\d{2}):(\d{2})", s)
+    if m:
+        return f"{m.group(3)}-{m.group(2)}-{m.group(1)} {m.group(4)}:{m.group(5)}:{m.group(6)}"
+    # Anything else — try to just strip a trailing Z
+    return s.rstrip("Z").replace("T", " ")
+
+
 logger.info("PART 1 loaded: config, DB, parsing")
 # ═══════════════════════════════════════════════════════════
 #  PART 2: FORWARDER
 # ═══════════════════════════════════════════════════════════
 
-# Rate-limit buckets: chat_id -> deque of send timestamps
 _rate_buckets: Dict[str, deque] = {}
 _rate_lock = threading.RLock()
 
@@ -687,7 +662,6 @@ def _rate_ok(chat_id: str, limit_per_min: int) -> bool:
 
 
 def _tg_send(chat_id, text, reply_markup=None, silent=False) -> Optional[types.Message]:
-    """Send with retry on 429 and transient 5xx."""
     for attempt in range(4):
         try:
             return bot.send_message(
@@ -729,7 +703,6 @@ def _schedule_delete(chat_id, message_id, seconds):
 
 
 def _effective_group_setting(group: dict, key: str, default):
-    """Per-group override; -1 / '' means inherit global."""
     v = group.get(key)
     if isinstance(v, int):
         if v == -1:
@@ -752,9 +725,8 @@ def format_otp_message(
     group: Optional[dict] = None,
 ) -> str:
     country, iso, flag = country_from_number(number)
-    detected = panel_service_override or service_hint or detect_service(message)
+    detected = (panel_service_override or service_hint or detect_service(message)).upper()
 
-    # effective settings (per-group override wins)
     def eff(key, default):
         return _effective_group_setting(group or {}, key, default)
 
@@ -795,7 +767,8 @@ def format_otp_message(
         lines.append(f"📩 Message: {msg_clean[:200]}")
 
     if not hide_time:
-        ts = timestamp or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        # FIX: always normalise — no more ISO-8601 in the group
+        ts = normalize_timestamp(timestamp)
         lines.append(f"⏰ {ts}")
 
     lines.append("━━━━━━━━━━━━━━━")
@@ -845,7 +818,6 @@ def forward_otp(
     if otp_seen(dedup):
         return
 
-    # Build the list of target groups
     groups: List[dict] = []
     if panel_id != "_":
         panel = get_panel(panel_id)
@@ -869,6 +841,7 @@ def forward_otp(
         mark_seen(dedup)
         return
 
+    # FIX: prefer panel override > poller-supplied service_hint > keyword detection
     service_final = (panel_service_override or service_hint or detect_service(message)).upper()
 
     if panel_id != "_":
@@ -877,7 +850,6 @@ def forward_otp(
             mark_seen(dedup)
             return
 
-    # Render once per group (per-group overrides change output)
     forwarded_any = False
     for g in groups:
         if not _group_should_receive(g, service_final):
@@ -915,26 +887,13 @@ def forward_otp(
             if autodel and autodel > 0:
                 _schedule_delete(g["chat_id"], sent.message_id, int(autodel))
 
-    if forwarded_any:
-        mark_seen(dedup)
-        if panel_id != "_":
-            inc_panel_otp(panel_id)
+    mark_seen(dedup)
+    if forwarded_any and panel_id != "_":
+        inc_panel_otp(panel_id)
         logger.info(f"[forward] otp={otp} number={number} service={service_final} -> {len(groups)} grp")
-    else:
-        mark_seen(dedup)
 
-
-# ═══════════════════════════════════════════════════════════
-#  TEST BROADCAST
-# ═══════════════════════════════════════════════════════════
 
 def broadcast_test_message(admin_chat_id: int):
-    text = format_otp_message(
-        "20123456789", "123456",
-        "<#> Test message to verify your group is connected and formatting is correct.",
-        datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        service_hint="TEST",
-    )
     groups = enabled_groups()
     if not groups:
         bot.send_message(admin_chat_id, "No enabled groups.")
@@ -954,10 +913,6 @@ def broadcast_test_message(admin_chat_id: int):
             sent += 1
     bot.send_message(admin_chat_id, f"✅ Sent test to {sent}/{len(groups)} groups.")
 
-
-# ═══════════════════════════════════════════════════════════
-#  COPY CALLBACK
-# ═══════════════════════════════════════════════════════════
 
 def cb_copy(call):
     otp = call.data.split("|", 1)[1] if "|" in call.data else ""
@@ -987,10 +942,16 @@ class PollerBase:
         return []
 
     def run(self):
-        base_interval = self.panel.get("poll_interval") or self.config.get("poll_interval", 4)
-        logger.info(f"[{self.pid}] poller started (interval={base_interval}s)")
-        _panel_log_append(self.pid, "info", f"poller started ({base_interval}s)")
+        # FIX: read base_interval fresh every cycle so admin UI changes take effect live
+        logger.info(f"[{self.pid}] poller started")
+        _panel_log_append(self.pid, "info", "poller started")
         while not self.stop_flag.is_set() and not _shutdown.is_set():
+            # FIX: re-read panel config each iteration (poll_interval, service_override, filters)
+            fresh = get_panel(self.pid)
+            if fresh:
+                self.panel = fresh
+            base_interval = (self.panel.get("poll_interval") or 0) \
+                or self.config.get("poll_interval", 4)
             started = time.time()
             try:
                 items = self.fetch()
@@ -1005,6 +966,7 @@ class PollerBase:
                             otp=it.get("otp"),
                             message=it.get("message", ""),
                             timestamp=it.get("timestamp"),
+                            service_hint=it.get("service_hint"),         # FIX: pass poller-supplied CLI
                             panel_id=self.pid,
                             panel_name=self.name,
                             panel_service_override=self.panel.get("service_override") or None,
@@ -1041,10 +1003,6 @@ class PollerBase:
         self.stop_flag.set()
 
 
-# ─────────────────────────────────────────────────────────
-#  LOGIN POLLER (captcha + nocaptcha)
-# ─────────────────────────────────────────────────────────
-
 class LoginPoller(PollerBase):
     def __init__(self, pid, config, panel):
         super().__init__(pid, config, panel)
@@ -1068,7 +1026,6 @@ class LoginPoller(PollerBase):
         data = {"username": self.config["username"], "password": self.config["password"]}
         if not self.no_captcha:
             ans = solve_math_captcha(r.text)
-            # Most INTS panels accept any of these; send all so unknown forms work
             for field in ("capt", "captcha", "answer", "ans", "code"):
                 data.setdefault(field, ans)
         try:
@@ -1150,6 +1107,12 @@ class LoginPoller(PollerBase):
         num_val = re.sub(r"\D", "", str(rec[2] or ""))
         if len(num_val) < 7 or len(num_val) > 16:
             return None
+        # FIX: capture CLI / sender column (index 3) so app name shows real service
+        cli_val = ""
+        if len(rec) > 3:
+            cli_val = str(rec[3] or "").strip()
+            if cli_val.lower() in ("none", "null", "n/a", "-"):
+                cli_val = ""
         sms_val = ""
         for cell in rec[4:]:
             s = str(cell or "").strip()
@@ -1164,17 +1127,20 @@ class LoginPoller(PollerBase):
                 break
         otp = extract_otp(sms_val)
         ts = date_val if re.match(r"\d{4}-\d{2}-\d{2}", date_val) else datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        return {"number": num_val, "otp": otp, "message": sms_val[:500], "timestamp": ts}
+        return {
+            "number": num_val,
+            "otp": otp,
+            "message": sms_val[:500],
+            "timestamp": ts,
+            "service_hint": cli_val or None,
+        }
 
-
-# ─────────────────────────────────────────────────────────
-#  API POLLER
-# ─────────────────────────────────────────────────────────
 
 class ApiPoller(PollerBase):
-    NUM_FIELDS = ("number","num","phone","msisdn","sender","to","recipient","mobile","phone_number","to_number")
+    NUM_FIELDS = ("number","num","phone","msisdn","to","recipient","mobile","phone_number","to_number")
     MSG_FIELDS = ("message","msg","sms","content","text","body","sms_text","message_text","msg_text")
     TIME_FIELDS = ("date","time","timestamp","created_at","datetime","created","sent_at")
+    CLI_FIELDS = ("cli","sender","originator","service","app","source","from","client")
 
     def __init__(self, pid, config, panel):
         super().__init__(pid, config, panel)
@@ -1245,14 +1211,26 @@ class ApiPoller(PollerBase):
                 ts = None
         if not ts:
             ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        return {"number": num, "otp": extract_otp(msg), "message": msg[:500], "timestamp": ts}
+        # FIX: capture CLI/sender from any of the known keys
+        cli = ""
+        for k in self.CLI_FIELDS:
+            if k in low and low[k] is not None:
+                v = str(low[k]).strip()
+                if v and v.lower() not in ("none", "null", "n/a", "-"):
+                    cli = v
+                    break
+        return {
+            "number": num,
+            "otp": extract_otp(msg),
+            "message": msg[:500],
+            "timestamp": ts,
+            "service_hint": cli or None,
+        }
 
-
-# ─────────────────────────────────────────────────────────
-#  SOCKET POLLER
-# ─────────────────────────────────────────────────────────
 
 class SocketPoller(PollerBase):
+    CLI_FIELDS = ("cli","sender","originator","service","app","source","from","client")
+
     def __init__(self, pid, config, panel):
         super().__init__(pid, config, panel)
         self.ws = None
@@ -1299,6 +1277,7 @@ class SocketPoller(PollerBase):
         if isinstance(data, dict):
             num = None
             msg = None
+            cli = ""
             low = {str(k).lower(): v for k, v in data.items()}
             for k in ApiPoller.NUM_FIELDS:
                 if k in low and low[k] is not None:
@@ -1312,10 +1291,18 @@ class SocketPoller(PollerBase):
                     if len(v) > 3:
                         msg = v
                         break
+            # FIX: capture CLI/sender
+            for k in self.CLI_FIELDS:
+                if k in low and low[k] is not None:
+                    v = str(low[k]).strip()
+                    if v and v.lower() not in ("none", "null", "n/a", "-"):
+                        cli = v
+                        break
             if num and msg:
                 forward_otp(
                     number=num, otp=extract_otp(msg), message=msg,
-                    timestamp=None, panel_id=self.pid, panel_name=self.name,
+                    timestamp=None, service_hint=cli or None,
+                    panel_id=self.pid, panel_name=self.name,
                     panel_service_override=self.panel.get("service_override") or None,
                 )
                 return
@@ -1331,14 +1318,11 @@ class SocketPoller(PollerBase):
             num = re.sub(r"\D", "", num_m.group(0))
             forward_otp(
                 number=num, otp=extract_otp(text), message=text,
-                timestamp=None, panel_id=self.pid, panel_name=self.name,
+                timestamp=None, service_hint=None,
+                panel_id=self.pid, panel_name=self.name,
                 panel_service_override=self.panel.get("service_override") or None,
             )
 
-
-# ─────────────────────────────────────────────────────────
-#  PANEL LIFECYCLE
-# ─────────────────────────────────────────────────────────
 
 def start_panel(pid: str):
     panel = get_panel(pid)
@@ -1369,7 +1353,7 @@ def start_panel(pid: str):
 def stop_panel(pid: str):
     with _threads_lock:
         poller = _panel_pollers.pop(pid, None)
-        t = _panel_threads.pop(pid, None)
+        _panel_threads.pop(pid, None)
     if poller:
         poller.stop()
         logger.info(f"[stop_panel] {pid}")
@@ -1388,10 +1372,6 @@ def start_all_panels():
             start_panel(p["id"])
 
 
-# ═══════════════════════════════════════════════════════════
-#  HEALTH CHECK
-# ═══════════════════════════════════════════════════════════
-
 def health_check_loop():
     while not _shutdown.is_set():
         time.sleep(20)
@@ -1404,7 +1384,6 @@ def health_check_loop():
                     t = _panel_threads.get(pid)
                 if t and t.is_alive():
                     continue
-                # panel disabled itself due to too many restarts?
                 if p["restarts"] >= 10:
                     logger.warning(f"[health] {pid} exceeded restart cap, disabling")
                     update_panel(pid, enabled=0)
@@ -1464,10 +1443,6 @@ def admin_cb(func):
         return func(call, *a, **kw)
     return wrapper
 
-
-# ═══════════════════════════════════════════════════════════
-#  KEYBOARDS
-# ═══════════════════════════════════════════════════════════
 
 def main_menu():
     kb = types.InlineKeyboardMarkup(row_width=2)
@@ -1538,7 +1513,6 @@ def groups_menu():
 
 
 def group_view_kb(cid):
-    g = get_group(cid)
     kb = types.InlineKeyboardMarkup(row_width=2)
     kb.add(types.InlineKeyboardButton("🔄 Toggle", callback_data=f"grp_toggle|{cid}"))
     kb.add(types.InlineKeyboardButton("🗑 Delete", callback_data=f"grp_del|{cid}"))
@@ -1585,7 +1559,7 @@ def settings_menu():
     kb.add(row("Maintenance Mode", "maintenance"))
     kb.add(types.InlineKeyboardButton(f"Mask style: {s.get('mask_style', 'default')}",
                                       callback_data="set_mask"))
-    kb.add(types.InlineKeyboardButton(f"Autodelete: {s.get('autodelete_seconds', '300')}s",
+    kb.add(types.InlineKeyboardButton(f"Autodelete: {s.get('autodelete_seconds', '100')}s",
                                       callback_data="set_autodel"))
     kb.add(types.InlineKeyboardButton(f"Bot link: {s.get('group_link') or 'none'}",
                                       callback_data="set_link"))
@@ -1596,10 +1570,6 @@ def settings_menu():
     kb.add(types.InlineKeyboardButton("◀️ Back", callback_data="menu_main"))
     return kb
 
-
-# ═══════════════════════════════════════════════════════════
-#  COMMANDS
-# ═══════════════════════════════════════════════════════════
 
 @bot.message_handler(commands=["start"])
 @admin_only
@@ -1685,10 +1655,6 @@ def cmd_deladmin(message):
     bot.reply_to(message, "✅ Removed" if ok else "❌ Cannot remove owner or not found")
 
 
-# ═══════════════════════════════════════════════════════════
-#  CALLBACK ROUTER
-# ═══════════════════════════════════════════════════════════
-
 @bot.callback_query_handler(func=lambda c: c.data.startswith("copy|"))
 def cb_copy_router(call):
     cb_copy(call)
@@ -1729,8 +1695,7 @@ def cb_router(call):
             if not p:
                 bot.answer_callback_query(call.id, "Not found", show_alert=True)
                 return
-            stats_rows = list_panels()
-            st = next((x for x in stats_rows if x["id"] == pid), {})
+            st = next((x for x in list_panels() if x["id"] == pid), {})
             txt = (f"<b>{p['name']}</b>\n"
                    f"Format: {p['fmt']}\n"
                    f"Enabled: {'✅' if p['enabled'] else '❌'}\n"
@@ -1802,7 +1767,7 @@ def cb_router(call):
                         if "_note" in it:
                             lines.append(it["_note"])
                         else:
-                            lines.append(f"📱 {it.get('number')} · 🔑 {it.get('otp')} · {it.get('message', '')[:80]}")
+                            lines.append(f"📱 {it.get('number')} · 🏢 {it.get('service_hint') or '—'} · 🔑 {it.get('otp')} · {it.get('message', '')[:60]}")
                     bot.send_message(chat, "\n".join(lines), parse_mode="HTML")
 
         elif data.startswith("panel_log|"):
@@ -1824,7 +1789,7 @@ def cb_router(call):
         elif data.startswith("filter_poll|"):
             pid = data.split("|", 1)[1]
             set_state(chat, {"kind": "filter_poll", "pid": pid})
-            bot.edit_message_text("Send poll interval in seconds (0 = default):", chat, mid)
+            bot.edit_message_text("Send poll interval in seconds (0 = default).\nTakes effect on the next cycle, no restart needed.", chat, mid)
         elif data.startswith("filter_svc|"):
             pid = data.split("|", 1)[1]
             set_state(chat, {"kind": "filter_svc", "pid": pid})
@@ -1849,8 +1814,7 @@ def cb_router(call):
                     f"{'✅' if selected else '⬜'} {gd['title'] or gd['chat_id']}",
                     callback_data=f"filter_grptoggle|{pid}|{gd['chat_id']}"))
             kb.add(types.InlineKeyboardButton("◀️ Back", callback_data=f"panel_filter|{pid}"))
-            bot.edit_message_text("Choose groups for this panel (empty = all enabled):", chat, mid,
-                                  reply_markup=kb)
+            bot.edit_message_text("Choose groups for this panel (empty = all enabled):", chat, mid, reply_markup=kb)
 
         elif data.startswith("filter_grptoggle|"):
             parts = data.split("|")
@@ -1872,32 +1836,25 @@ def cb_router(call):
                     f"{'✅' if selected else '⬜'} {gd['title'] or gd['chat_id']}",
                     callback_data=f"filter_grptoggle|{pid}|{gd['chat_id']}"))
             kb.add(types.InlineKeyboardButton("◀️ Back", callback_data=f"panel_filter|{pid}"))
-            bot.edit_message_text("Choose groups for this panel (empty = all enabled):", chat, mid,
-                                  reply_markup=kb)
+            bot.edit_message_text("Choose groups for this panel (empty = all enabled):", chat, mid, reply_markup=kb)
 
         elif data == "grp_add":
             set_state(chat, {"kind": "grp_add"})
             bot.edit_message_text("Send the chat ID or @username of the group.", chat, mid)
-
         elif data == "grp_test":
             broadcast_test_message(chat)
 
         elif data.startswith("grp_view|"):
             cid = data.split("|", 1)[1]
-            bot.edit_message_text(group_view_text(cid), chat, mid,
-                                  parse_mode="HTML", reply_markup=group_view_kb(cid))
-
+            bot.edit_message_text(group_view_text(cid), chat, mid, parse_mode="HTML", reply_markup=group_view_kb(cid))
         elif data.startswith("grp_toggle|"):
             cid = data.split("|", 1)[1]
             toggle_group(cid)
-            bot.edit_message_text(group_view_text(cid), chat, mid,
-                                  parse_mode="HTML", reply_markup=group_view_kb(cid))
-
+            bot.edit_message_text(group_view_text(cid), chat, mid, parse_mode="HTML", reply_markup=group_view_kb(cid))
         elif data.startswith("grp_del|"):
             cid = data.split("|", 1)[1]
             delete_group(cid)
             bot.edit_message_text("👥 <b>Groups</b>", chat, mid, parse_mode="HTML", reply_markup=groups_menu())
-
         elif data.startswith("grp_prefix|"):
             cid = data.split("|", 1)[1]
             set_state(chat, {"kind": "grp_prefix", "cid": cid})
@@ -1914,18 +1871,15 @@ def cb_router(call):
             cid = data.split("|", 1)[1]
             set_state(chat, {"kind": "grp_svcfilter", "cid": cid})
             bot.edit_message_text("Comma-separated service names (BOLT,WHATSAPP) or 'none':", chat, mid)
-
         elif data.startswith("grp_hidemsg|"):
             cid = data.split("|", 1)[1]
             cur = get_group(cid)["hide_message"]
-            new = 1 if cur != 1 else 0
-            update_group(cid, hide_message=new)
+            update_group(cid, hide_message=1 if cur != 1 else 0)
             bot.edit_message_text(group_view_text(cid), chat, mid, parse_mode="HTML", reply_markup=group_view_kb(cid))
         elif data.startswith("grp_hideapp|"):
             cid = data.split("|", 1)[1]
             cur = get_group(cid)["hide_app_name"]
-            new = 1 if cur != 1 else 0
-            update_group(cid, hide_app_name=new)
+            update_group(cid, hide_app_name=1 if cur != 1 else 0)
             bot.edit_message_text(group_view_text(cid), chat, mid, parse_mode="HTML", reply_markup=group_view_kb(cid))
         elif data.startswith("grp_silent|"):
             cid = data.split("|", 1)[1]
@@ -1970,10 +1924,6 @@ def cb_router(call):
         bot.answer_callback_query(call.id, "Error", show_alert=True)
 
 
-# ═══════════════════════════════════════════════════════════
-#  TEXT-INPUT HANDLER
-# ═══════════════════════════════════════════════════════════
-
 @bot.message_handler(func=lambda m: is_admin(m.from_user.id) and get_state(m.chat.id) is not None,
                      content_types=["text"])
 def wizard_input(message):
@@ -1986,12 +1936,7 @@ def wizard_input(message):
     d = st.get("data", {})
     txt = (message.text or "").strip()
 
-    def back_to_menus():
-        clear_state(chat)
-        bot.send_message(chat, "✅", reply_markup=main_menu())
-
     try:
-        # ── PANEL WIZARDS ─────────────────────────
         if kind in ("captcha", "nocaptcha"):
             if step == "login_url":
                 d["login_url"] = txt
@@ -2048,7 +1993,6 @@ def wizard_input(message):
                 bot.send_message(chat, f"✅ Socket panel saved: <b>{cfg.get('name')}</b>", parse_mode="HTML")
             return
 
-        # ── GROUP ─────────────────────────────────
         if kind == "grp_add":
             try:
                 ch = bot.get_chat(txt)
@@ -2083,12 +2027,11 @@ def wizard_input(message):
             bot.send_message(chat, "✅ Saved")
             return
 
-        # ── PANEL FILTERS ─────────────────────────
         if kind == "filter_poll":
             try:
                 update_panel(st["pid"], poll_interval=int(txt))
                 clear_state(chat)
-                bot.send_message(chat, "✅ Saved")
+                bot.send_message(chat, "✅ Saved — takes effect on the next cycle")
             except ValueError:
                 bot.send_message(chat, "❌ Must be integer")
             return
@@ -2108,7 +2051,6 @@ def wizard_input(message):
             bot.send_message(chat, "✅ Saved")
             return
 
-        # ── GLOBAL SETTINGS ───────────────────────
         if kind == "set_autodel":
             try:
                 set_setting("autodelete_seconds", str(int(txt)))
@@ -2141,10 +2083,6 @@ def wizard_input(message):
         logger.debug(traceback.format_exc())
         bot.send_message(chat, f"❌ Error: {e}")
 
-
-# ═══════════════════════════════════════════════════════════
-#  STARTUP / SHUTDOWN
-# ═══════════════════════════════════════════════════════════
 
 def _graceful_shutdown(signum, frame):
     logger.info(f"signal {signum}, shutting down…")
