@@ -52,8 +52,8 @@ from all_formats import (
 #  CONFIG
 # ═══════════════════════════════════════════════════════════
 
-BOT_TOKEN = "1234567890:AAH-your-real-token-here"
-ADMIN_IDS = {8740727706, 7883288439}
+BOT_TOKEN = "8800642380:AAGzANzFljp6guOcmJDiK5DYaoNMW0c54II"
+ADMIN_IDS = {8921746989}
 
 PERSISTENT_DIR = os.getenv("PERSISTENT_DIR", "./data/")
 os.makedirs(PERSISTENT_DIR, exist_ok=True)
