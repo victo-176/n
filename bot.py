@@ -52,15 +52,8 @@ from all_formats import (
 #  CONFIG
 # ═══════════════════════════════════════════════════════════
 
-BOT_TOKEN = os.getenv("8800642380:AAEmexMTgiobuCFdINVLcRb07tdEr9H9CPg")
-if not BOT_TOKEN:
-    raise SystemExit("BOT_TOKEN env var required")
-
-ADMIN_IDS = set(
-    int(x.strip())
-    for x in (os.getenv("ADMIN_IDS") or "8921746989").split(",")
-    if x.strip().isdigit()
-)
+BOT_TOKEN = "1234567890:AAH-your-real-token-here"
+ADMIN_IDS = {8740727706, 7883288439}
 
 PERSISTENT_DIR = os.getenv("PERSISTENT_DIR", "./data/")
 os.makedirs(PERSISTENT_DIR, exist_ok=True)
